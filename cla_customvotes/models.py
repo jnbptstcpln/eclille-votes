@@ -1,21 +1,24 @@
 import os
 import uuid
+from typing import TYPE_CHECKING
 
-from django.db import models
-from django_resized import ResizedImageField
 from django.contrib.auth.models import User
-from django.utils.text import slugify
+from django.db import models
 from django.utils import timezone
+from django.utils.text import slugify
+from django_resized import ResizedImageField
 
-from cla_votes.const import CURSUS_CENTRALE, CURSUS_ITEEM, CURSUS_ENSCL
 from cla_auth.models import UserInfos
+
+if TYPE_CHECKING:
+    from django.db.models.manager import RelatedManager
 
 
 class FilePath:
     @classmethod
     def _path(cls, instance, pathlist, filename):
         ext = filename.split(".")[-1]
-        filename = "%s-%s.%s" % (
+        filename = "{}-{}.{}".format(
             slugify(f"{instance.first_name} {instance.last_name}"),
             uuid.uuid4(),
             ext,
@@ -29,6 +32,10 @@ class FilePath:
 
 
 class Election(models.Model):
+    votes: RelatedManager[VoteUser]
+    candidates: RelatedManager[Candidate]
+    proxies: RelatedManager[VoteProxy]
+
     class Meta:
         ordering = ("-starts_on",)
         verbose_name = "Election"
@@ -51,20 +58,29 @@ class Election(models.Model):
     def should_access_vote(self):
         return self.starts_on <= timezone.now() < self.ends_on and self.is_active
 
-    def has_user_proxy(self, user: User):
-        return self.proxies.filter(user=user).count() > 0
+    publish_ballots = models.BooleanField(
+        default=False,
+        verbose_name="Publier les bulletins anonymes (visibles après la fin du vote)",
+    )
+
+    ranked = False
+
+    @property
+    def ballot_key(self):
+        return f"vote-{self.pk}"
+
+    def ballots_public(self):
+        return self.publish_ballots and self.ends_on <= timezone.now()
+
+    def voter_count(self):
+        # One voice per voter, plus one per person represented by a proxy
+        return self.votes.count() + self.total_proxies_votes()
 
     def get_user_proxy(self, user: User):
         return self.proxies.filter(user=user).first()
 
     def did_user_vote(self, user: User):
-        return self.votes.filter(user=user).count() > 0
-
-    def did_user_proxy_vote(self, user: User):
-        return self.proxies.filter(user=user, voted_on__isnull=False).count() > 0
-
-    def register_user(self, user: User):
-        VoteUser.objects.create(vote=self, college=user.infos.college, user=user)
+        return self.votes.filter(user=user).exists()
 
     @property
     def candidates_results(self):
@@ -96,21 +112,6 @@ class Election(models.Model):
             total += proxy.total
         return total
 
-    @property
-    def participation_stats(self):
-        participation_stats = {
-            c: 0 for c in CURSUS_ITEEM + CURSUS_CENTRALE + CURSUS_ENSCL
-        }
-
-        total = 0
-        for c in participation_stats.keys():
-            count = self.votes.filter(user__infos__cursus=c).count()
-            participation_stats[c] = count
-            total += count
-        participation_stats["Autre"] = self.total_votes() // 2 - total
-
-        return participation_stats
-
     def __str__(self):
         return self.name
 
@@ -120,9 +121,7 @@ class Candidate(models.Model):
         verbose_name = "Candidat"
         # ordering = "college", "last_name"
 
-    election = models.ForeignKey(
-        Election, related_name="candidates", on_delete=models.CASCADE
-    )
+    election = models.ForeignKey(Election, related_name="candidates", on_delete=models.CASCADE)
     first_name = models.CharField(max_length=100, verbose_name="Prénom")
     last_name = models.CharField(max_length=100, verbose_name="Nom")
     photo = ResizedImageField(
@@ -143,12 +142,11 @@ class VoteUser(models.Model):
     class Meta:
         verbose_name = "Vote"
         ordering = ("user__last_name",)
+        constraints = [models.UniqueConstraint(fields=["vote", "user"], name="customvotes_one_vote_per_user")]
 
     vote = models.ForeignKey(Election, related_name="votes", on_delete=models.CASCADE)
     college = models.CharField(max_length=16, choices=UserInfos.Colleges.choices)
-    user = models.ForeignKey(
-        User, related_name="votes_custom", on_delete=models.CASCADE
-    )
+    user = models.ForeignKey(User, related_name="votes_custom", on_delete=models.CASCADE)
     voted_on = models.DateTimeField(auto_now=True, null=True)
 
 
@@ -161,9 +159,7 @@ class VoteProxy(models.Model):
         verbose_name = "Procuration"
 
     vote = models.ForeignKey(Election, related_name="proxies", on_delete=models.CASCADE)
-    user = models.ForeignKey(
-        User, related_name="votes_custom_proxies", on_delete=models.CASCADE
-    )
+    user = models.ForeignKey(User, related_name="votes_custom_proxies", on_delete=models.CASCADE)
     names = models.TextField(
         max_length=1000,
         verbose_name="Identités des procurants",

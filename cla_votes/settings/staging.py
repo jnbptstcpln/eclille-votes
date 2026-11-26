@@ -2,6 +2,7 @@
 Préproduction : mêmes réglages que la prod, mais aucun mail réel n'est envoyé
 (ils s'affichent dans les logs du conteneur).
 """
+
 import os
 
 # base.py exige ces variables SMTP ; inutiles ici car le backend est surchargé plus bas.

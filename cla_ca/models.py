@@ -1,21 +1,58 @@
 import os
 import uuid
+from typing import TYPE_CHECKING
 
-from django.db import models
-from django_resized import ResizedImageField
 from django.contrib.auth.models import User
-from django.utils.text import slugify
+from django.db import models
 from django.utils import timezone
+from django.utils.text import slugify
+from django_resized import ResizedImageField
 
-from cla_votes.const import CURSUS_CENTRALE, CURSUS_ITEEM, CURSUS_ENSCL
 from cla_auth.models import UserInfos
+from cla_public.models import Ballot
+from cla_votes.const import CURSUS_CENTRALE, CURSUS_ENSCL, CURSUS_ITEEM
+
+if TYPE_CHECKING:
+    from django.db.models.manager import RelatedManager
+
+
+def schulze(labels, rankings):
+    """
+    Schulze method. `rankings` are ballots listing names best first; unranked names
+    tie last, [] is a blank ballot. Returns (d, ranking):
+      d[a][b]  = number of ballots preferring a to b,
+      ranking  = [(rank, name, beaten)] where `beaten` is how many candidates `name` beats
+                 by strongest path; rank 1 = Schulze winner(s), several rank-1 = tie.
+    """
+    d = {a: {b: 0 for b in labels} for a in labels}
+    for ranking in rankings:
+        pos = {name: i for i, name in enumerate(ranking)}
+        for a in labels:
+            for b in labels:
+                if pos.get(a, len(ranking)) < pos.get(b, len(ranking)):
+                    d[a][b] += 1
+    # p[a][b] = strength of the strongest path from a to b (Floyd-Warshall variant)
+    p = {a: {b: d[a][b] if d[a][b] > d[b][a] else 0 for b in labels} for a in labels}
+    for i in labels:
+        for j in labels:
+            for k in labels:
+                if len({i, j, k}) == 3:
+                    p[j][k] = max(p[j][k], min(p[j][i], p[i][k]))
+    beaten = {a: sum(p[a][b] > p[b][a] for b in labels) for a in labels}
+    # Winners are beaten by nobody (there may be several: tie). The relation is transitive,
+    # so anyone beaten has a smaller `beaten` than whoever beats them: counting extends it.
+    rank = {
+        a: 1 if not any(p[b][a] > p[a][b] for b in labels) else 1 + sum(beaten[o] > beaten[a] for o in labels)
+        for a in labels
+    }
+    return d, sorted(((rank[a], a, beaten[a]) for a in labels), key=lambda r: r[0])
 
 
 class FilePath:
     @classmethod
     def _path(cls, instance, pathlist, filename):
         ext = filename.split(".")[-1]
-        filename = "%s-%s.%s" % (
+        filename = "{}-{}.{}".format(
             slugify(f"{instance.first_name} {instance.last_name}"),
             uuid.uuid4(),
             ext,
@@ -30,12 +67,13 @@ class FilePath:
 
 class ElectionManager(models.Manager):
     def ongoing(self):
-        return self.filter(
-            starts_on__lt=timezone.now(), ends_on__gt=timezone.now()
-        ).last()
+        return self.filter(starts_on__lt=timezone.now(), ends_on__gt=timezone.now()).last()
 
 
 class Election(models.Model):
+    votes: RelatedManager[VoteUser]
+    candidates: RelatedManager[Candidate]
+
     objects = ElectionManager()
 
     VOTE_MODE_SIMPLE = "simple"
@@ -68,13 +106,27 @@ class Election(models.Model):
     def should_display_vote(self):
         return self.starts_on <= timezone.now() < self.ends_on
 
-    def did_user_vote(self, user: User):
-        if self.vote_mode == self.VOTE_MODE_CONDORCET:
-            return self.condorcet_ballots.filter(user=user).count() > 0
-        return self.votes.filter(user=user).count() > 0
+    publish_ballots = models.BooleanField(
+        default=False,
+        verbose_name="Publier les bulletins anonymes (visibles après la fin du vote)",
+    )
 
-    def register_user(self, user: User, college):
-        VoteUser.objects.create(vote=self, college=college, user=user)
+    @property
+    def ranked(self):
+        return self.vote_mode == self.VOTE_MODE_CONDORCET
+
+    @property
+    def ballot_key(self):
+        return f"ca-{self.pk}"
+
+    def ballots_public(self):
+        return self.publish_ballots and self.ends_on <= timezone.now()
+
+    def voter_count(self):
+        return self.votes.count()
+
+    def did_user_vote(self, user: User):
+        return self.votes.filter(user=user).exists()
 
     @property
     def candidates_by_colleges(self):
@@ -83,9 +135,9 @@ class Election(models.Model):
             if college in UserInfos.DEPRECATED_COLLEGES:
                 continue
             colleges[college] = {
-                "candidates": Candidate.objects.filter(
-                    election=self, college=college
-                ).order_by("college", "first_name"),
+                "candidates": Candidate.objects.filter(election=self, college=college).order_by(
+                    "college", "first_name"
+                ),
                 "blank_votes": self.blank_votes(college),
                 "total_votes": self.total_votes(college),
             }
@@ -98,84 +150,11 @@ class Election(models.Model):
             if college in UserInfos.DEPRECATED_COLLEGES:
                 continue
             colleges[college] = {
-                "candidates": Candidate.objects.filter(
-                    election=self, college=college
-                ).order_by("-votes"),
+                "candidates": Candidate.objects.filter(election=self, college=college).order_by("-votes"),
                 "blank_votes": self.blank_votes(college),
                 "total_votes": self.total_votes(college),
             }
         return colleges
-
-    def _build_condorcet_ballots(self, ballots, candidates):
-        candidate_ids = [str(candidate.pk) for candidate in candidates]
-        candidate_id_set = set(candidate_ids)
-        payloads = []
-
-        for ballot in ballots:
-            ranked_ids = []
-            for candidate_id in ballot.ranked_candidates:
-                candidate_id_str = str(candidate_id)
-                if (
-                    candidate_id_str in candidate_id_set
-                    and candidate_id_str not in ranked_ids
-                ):
-                    ranked_ids.append(candidate_id_str)
-
-            remaining = [cid for cid in candidate_ids if cid not in ranked_ids]
-            groups = [[cid] for cid in ranked_ids]
-            if remaining:
-                groups.append(remaining)
-            payloads.append({"count": 1, "ballot": groups})
-
-        return payloads
-
-    def _normalize_condorcet_result(self, result_payload, candidates):
-        if not result_payload:
-            return None
-
-        candidate_ids = [str(candidate.pk) for candidate in candidates]
-        candidate_map = {str(candidate.pk): candidate for candidate in candidates}
-        winner_id = result_payload.get("winner")
-        winner = candidate_map.get(str(winner_id)) if winner_id is not None else None
-
-        pairs = result_payload.get("pairs", {})
-        rows = []
-        for row_index, row_id in enumerate(candidate_ids):
-            counts = []
-            for col_id in candidate_ids:
-                if row_id == col_id:
-                    counts.append(None)
-                else:
-                    counts.append(pairs.get((row_id, col_id), 0))
-            rows.append({"candidate": candidates[row_index], "counts": counts})
-
-        ranking = self._compute_condorcet_ranking(pairs, candidate_ids, candidates)
-
-        return {
-            "winner": winner,
-            "columns": candidates,
-            "rows": rows,
-            "ranking": ranking,
-            "raw": result_payload,
-        }
-
-    def _compute_condorcet_ranking(self, pairs, candidate_ids, candidates):
-        candidate_map = {str(candidate.pk): candidate for candidate in candidates}
-        scores = {}
-        for cand_id in candidate_ids:
-            wins = 0
-            for other_id in candidate_ids:
-                if cand_id != other_id:
-                    if pairs.get((cand_id, other_id), 0) > pairs.get((other_id, cand_id), 0):
-                        wins += 1
-            scores[cand_id] = wins
-        
-        sorted_candidates = sorted(
-            [(candidate_map[cand_id], scores[cand_id]) for cand_id in candidate_ids],
-            key=lambda x: x[1],
-            reverse=True
-        )
-        return sorted_candidates
 
     @property
     def condorcet_results_by_college(self):
@@ -183,55 +162,31 @@ class Election(models.Model):
         for college in UserInfos.Colleges.values:
             if college in UserInfos.DEPRECATED_COLLEGES:
                 continue
-
-            candidates = list(
-                Candidate.objects.filter(election=self, college=college).order_by(
-                    "first_name", "last_name"
-                )
-            )
-            ballots = self.condorcet_ballots.filter(college=college)
-            result_payload = None
-            error = None
-
-            if not candidates:
+            labels = [str(c) for c in self.candidates.filter(college=college).order_by("first_name", "last_name")]
+            rankings = [b.choices for b in Ballot.objects.filter(election=self.ballot_key, group=college)]
+            result, error = None, None
+            if not labels:
                 error = "Aucun candidat."
+            elif not rankings:
+                error = "Aucun bulletin."
+            elif len(set(labels)) != len(labels):
+                error = "Deux candidats portent le même nom, résultat impossible à calculer."
+            elif {name for r in rankings for name in r} - set(labels):
+                error = "Des bulletins citent un candidat inconnu (candidat renommé ou supprimé ?)."
             else:
-                try:
-                    from py3votecore.condorcet import CondorcetHelper
-                    from py3votecore.schulze_method import SchulzeMethod
-                except Exception:
-                    error = "python-vote-core n'est pas disponible."
-                else:
-                    ballot_payloads = self._build_condorcet_ballots(
-                        ballots, candidates
-                    )
-                    if ballot_payloads:
-                        try:
-                            method = SchulzeMethod(
-                                ballot_payloads,
-                                ballot_notation=CondorcetHelper.BALLOT_NOTATION_GROUPING,
-                            )
-                            result_payload = method.as_dict()
-                        except Exception as exc:
-                            error = str(exc)
-                    else:
-                        error = "Aucun bulletin."
-
-            results[college] = {
-                "candidates": candidates,
-                "ballots": ballots.count(),
-                "result": self._normalize_condorcet_result(
-                    result_payload, candidates
-                ),
-                "error": error,
-            }
-
+                d, ranking = schulze(labels, rankings)
+                result = {
+                    "winners": [name for rank, name, _ in ranking if rank == 1],
+                    "ranking": ranking,
+                    "columns": labels,
+                    "rows": [{"candidate": a, "counts": [None if a == b else d[a][b] for b in labels]} for a in labels],
+                }
+            results[college] = {"ballots": len(rankings), "result": result, "error": error}
         return results
 
     def get_computed_user_college(self, user: User):
-        if self.anticipated:
-            return user.infos.college_before
-        return user.infos.college
+        infos = user.infos  # ty: ignore[missing-attribute]  (reverse one-to-one on Django's User)
+        return infos.college_before if self.anticipated else infos.college
 
     def blank_votes(self, college):
         total = self.votes.filter(college=college).count() * 2
@@ -249,12 +204,10 @@ class Election(models.Model):
 
     @property
     def participation_stats(self):
-        participation_stats = {
-            c: 0 for c in CURSUS_ITEEM + CURSUS_CENTRALE + CURSUS_ENSCL
-        }
+        participation_stats = {c: 0 for c in CURSUS_ITEEM + CURSUS_CENTRALE + CURSUS_ENSCL}
 
         total = 0
-        for c in participation_stats.keys():
+        for c in participation_stats:
             count = self.votes.filter(user__infos__cursus=c).count()
             participation_stats[c] = count
             total += count
@@ -263,7 +216,7 @@ class Election(models.Model):
         return participation_stats
 
     def __str__(self):
-        return f"Elections CA {self.school_year}/{self.school_year+1}"
+        return f"Elections CA {self.school_year}/{self.school_year + 1}"
 
 
 class Candidate(models.Model):
@@ -271,9 +224,7 @@ class Candidate(models.Model):
         verbose_name = "Candidat"
         # ordering = "college", "last_name"
 
-    election = models.ForeignKey(
-        Election, related_name="candidates", on_delete=models.CASCADE
-    )
+    election = models.ForeignKey(Election, related_name="candidates", on_delete=models.CASCADE)
     first_name = models.CharField(max_length=100, verbose_name="Prénom")
     last_name = models.CharField(max_length=100, verbose_name="Nom")
     cover_letter = models.TextField(verbose_name="Lettre de motivation")
@@ -299,24 +250,9 @@ class Candidate(models.Model):
 class VoteUser(models.Model):
     class Meta:
         verbose_name = "Vote Elections CA"
+        constraints = [models.UniqueConstraint(fields=["vote", "user"], name="ca_one_vote_per_user")]
 
     vote = models.ForeignKey(Election, related_name="votes", on_delete=models.CASCADE)
     college = models.CharField(max_length=16, choices=UserInfos.Colleges.choices)
     user = models.ForeignKey(User, related_name="votes_ca", on_delete=models.CASCADE)
-    voted_on = models.DateTimeField(auto_now=True, null=True)
-
-
-class CondorcetBallot(models.Model):
-    class Meta:
-        verbose_name = "Bulletin Condorcet"
-        unique_together = ("election", "user")
-
-    election = models.ForeignKey(
-        Election, related_name="condorcet_ballots", on_delete=models.CASCADE
-    )
-    college = models.CharField(max_length=16, choices=UserInfos.Colleges.choices)
-    user = models.ForeignKey(
-        User, related_name="condorcet_ballots_ca", on_delete=models.CASCADE
-    )
-    ranked_candidates = models.JSONField()
     voted_on = models.DateTimeField(auto_now=True, null=True)

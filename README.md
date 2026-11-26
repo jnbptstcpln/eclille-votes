@@ -13,14 +13,13 @@ Elle tire profit de l'unification des services web de Centrale Lille Association
 
 ## Installation
 
-### Installation des dépendances directes du projet
+### Installation des dépendances
 
-Après avoir récupéré le code depuis le dépôt GitHub il faut installer les dépendances en utilisant pip, mais avant cela il est recommandé de mettre en place un environnement virtuel avec ``virtualenv`` :
+Le projet utilise [uv](https://docs.astral.sh/uv/) (Python 3.14, dépendances dans `pyproject.toml`, versions figées dans `uv.lock`) :
 ```shell script
-virtualenv venv
-source venv/bin/activate
-
-pip install -r requirements.txt
+uv sync                    # crée .venv avec les dépendances (dev comprises)
+uv add <paquet>            # ajoute une dépendance
+uv lock --upgrade          # met à jour les dépendances
 ```
 
 ### Configuration du projet
@@ -44,9 +43,10 @@ DATABASE_USER=
 DATABASE_PASSWORD=
 DATABASE_NAME=
 
-; CLA_AUTH
-CLA_AUTH_HOST=
-CLA_AUTH_IDENTIFIER=
+; CLA (OpenID Connect)
+CLA_ISSUER=https://centralelilleassos.fr/auth
+CLA_CLIENT_ID=
+CLA_CLIENT_SECRET=
 ```
 
 Prenez soin dans la configuration du projet de bien sélectionner l'environnement de développement (`cla_votes.settings.development`) ou de production (`cla_votes.settings.production`) :
@@ -67,45 +67,55 @@ Ce processus doit être répété à chaque mise à jour pour que les modificati
 
 Voici les commandes correspondantes :
  ```shell script
-# Utilisation du virtual environment
-source venv/bin/activate
-# Mise à jour de la base de données
-python3 manage.py makemigrations
-python3 manage.py migrate
+# Mise à jour de la base de données (les migrations sont versionnées : ne jamais lancer
+# makemigrations sur le serveur, seulement en développement, puis les commiter)
+uv run manage.py migrate
 # Déploiement des ressources static
-python3 manage.py collectstatic
+uv run manage.py collectstatic
 ```
 
-### Configuration d'Apache
+### Déploiement
 
-L'une des façon de déployer ce project en production est d'utiliser un serveur web, par exemple Apache avec le mod WSGI activé.
+La production tourne sous Coolify avec le `Dockerfile` (Python 3.13, Django 5.2 LTS, gunicorn, WhiteNoise) ;
+`entrypoint.sh` applique les migrations et collecte les statiques au démarrage.
+Les réglages sont lus dans les variables d'environnement (`cla_votes.settings.coolify` / `staging`).
 
-Voici un exemple de configuration :
+### Authentification (OpenID Connect)
 
+La connexion passe par le fournisseur OIDC de CLA (flux *authorization code* + PKCE S256), via
+[Authlib](https://docs.authlib.org/). Dans l'admin de CLA, l'application doit être déclarée avec :
+- **Redirect uris** : `https://<domaine des votes>/auth/callback`
+- **Post logout redirect uris** : `https://<domaine des votes>/` (la déconnexion des votes déconnecte aussi de CLA)
+- les scopes `openid profile email cla` (`cla` donne la promo et le cursus, nécessaires au droit de vote)
+
+Variables : `CLA_ISSUER` (`https://centralelilleassos.fr/auth`), `CLA_CLIENT_ID`, `CLA_CLIENT_SECRET`.
+`sub` est l'identifiant de l'ancien SSO : les comptes existants sont retrouvés sans migration.
+
+### Qualité du code et tests
+
+```shell script
+uv run ruff check --fix && uv run ruff format   # lint + formatage
+uv run ty check                                  # typage
+uv run manage.py test                            # tests, sur MySQL (droit de créer la base test_<DATABASE_NAME>)
 ```
-<VirtualHost *:80>
 
-    ServerName vote.centralelilleassos.fr
+## Secret et vérifiabilité du vote
 
-    Alias /static/ /var/www/vote.centralelilleassos.fr/static/
+Trois tables, sans aucun lien entre elles (clés primaires aléatoires, pas d'horodatage) :
+- l'**émargement** (`VoteUser` de chaque app) : *qui* a voté. Une contrainte d'unicité en base empêche de voter deux fois ;
+- le **bulletin** (`cla_public.Ballot`) : *ce qui* a été voté, une ligne par voix (une procuration de 3 personnes = 3 bulletins) ;
+- le **reçu** (`cla_public.Receipt`) : un code aléatoire remis à l'électeur (ex. `3f9a-0c41-b7e2-d815`).
 
-    <Directory /var/www/vote.centralelilleassos.fr/static>
-            Require all granted
-    </Directory>
+Les trois sont écrits dans la même transaction (tout ou rien). Après la proclamation des résultats (BDX : date de
+publication ; CA et votes personnalisés : case « Publier les bulletins » dans l'admin), la page `/bulletins/<scrutin>`
+publie séparément la liste des reçus et celle des bulletins, avec un recomptage, un export JSON et une empreinte SHA-256.
+Chacun peut vérifier que :
+1. son reçu est publié, donc que son bulletin a été compté ;
+2. il y a autant d'émargements, de reçus et de bulletins (aucun bulletin ajouté ni retiré) ;
+3. le résultat correspond aux bulletins (pour le CA en Condorcet : méthode de Schulze, cf. `cla_ca.models.schulze`).
 
-    WSGIDaemonProcess vote.centralelilleassos.fr python-home=/var/www/vote.centralelilleassos.fr/venv python-path=/var/www/vote.centralelilleassos.fr
-    WSGIProcessGroup vote.centralelilleassos.fr
+Comme le reçu n'est relié à aucun bulletin, il ne dit pas pour qui l'électeur a voté : il ne peut pas servir à vendre
+sa voix. En contrepartie, l'électeur ne peut pas vérifier lui-même le *contenu* de son bulletin, seulement sa présence.
 
-    WSGIScriptAlias / /var/www/vote.centralelilleassos.fr/cla_votes/wsgi.py process-group=vote.centralelilleassos.fr
-
-    <Directory /var/www/vote.centralelilleassos.fr/cla_votes>
-            <Files wsgi.py>
-                    Require all granted
-            </Files>
-    </Directory>
-
-    ErrorLog /var/www/vote.centralelilleassos.fr/error.log
-    CustomLog /var/www/vote.centralelilleassos.fr/access.log common
-
-</VirtualHost>
-```
+Limites : un administrateur de la base qui observe les écritures en direct pourrait corréler les trois tables ;
+le vote à distance ne protège pas de quelqu'un qui regarde par-dessus l'épaule ou à qui l'on prête son compte CLA.

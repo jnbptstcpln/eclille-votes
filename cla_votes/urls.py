@@ -14,17 +14,15 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
-from django.contrib import admin
-from django.urls import path, re_path, include
 from django.conf import settings
 from django.conf.urls.static import static
+from django.contrib import admin
+from django.urls import include, path, re_path
 
 from cla_auth.views import LoginAuthView
 
 urlpatterns = [
-    path(
-        "admin/login/", LoginAuthView.as_view(), name="admin:login"
-    ),  # Override default login
+    path("admin/login/", LoginAuthView.as_view()),  # Override default login
     path("admin/", admin.site.urls),
     path("auth/", include("cla_auth.urls")),
     path("", include("cla_public.urls")),

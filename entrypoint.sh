@@ -3,7 +3,7 @@ set -e
 
 # Les migrations ne sont pas générées par ce script : elles doivent être dans le dépôt.
 # Sans elles, "migrate" ne créerait pas les tables des apps ci-dessous.
-for app in cla_auth cla_bdx cla_ca cla_enscl cla_customvotes; do
+for app in cla_auth cla_bdx cla_ca cla_enscl cla_customvotes cla_public; do
     if [ ! -d "$app/migrations" ]; then
         echo "ERREUR : $app/migrations est absent du dépôt (récupère-le depuis le serveur OVH et commite-le)." >&2
         exit 1

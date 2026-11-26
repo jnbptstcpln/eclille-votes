@@ -1,21 +1,22 @@
-import datetime
 import collections
 
-from django.shortcuts import render, redirect, get_object_or_404
-from django.views.generic import View
+from django.contrib.auth.decorators import login_required
+from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.http.response import Http404
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.utils.decorators import method_decorator
-from django.contrib.auth.decorators import login_required, permission_required
-from django.contrib import messages
+from django.views.generic import View
 
-from cla_votes.utils import current_school_year
-from cla_bdx.models import Campaign, List, CampaignRegulation
 from cla_bdx.forms import BdxVoteForm
+from cla_bdx.models import Campaign, CampaignRegulation, List, VoteUser
+from cla_public.models import Ballot
+from cla_votes.utils import school_year_start
 
 
 class AbstractBdxView(View):
-    def context(self, context=dict()):
+    def context(self, context):
         context["active_navigation"] = context.get("active_navigation", "bdx")
         return context
 
@@ -23,20 +24,10 @@ class AbstractBdxView(View):
 class CurrentCampaignView(AbstractBdxView):
     def get(self, req):
         campaign_regulation = (
-            CampaignRegulation.objects.filter(
-                voted_on__gt=datetime.datetime(
-                    year=current_school_year(), month=9, day=1
-                )
-            )
-            .order_by("voted_on")
-            .first()
+            CampaignRegulation.objects.filter(voted_on__gt=school_year_start()).order_by("voted_on").first()
         )
-        current_campaigns = Campaign.objects.filter(
-            starts_on__gt=datetime.datetime(year=current_school_year(), month=9, day=1)
-        ).order_by("starts_on")
-        on_going_campaigns = Campaign.objects.filter(
-            starts_on__lt=timezone.now(), ends_on__gt=timezone.now()
-        )
+        current_campaigns = Campaign.objects.filter(starts_on__gt=school_year_start()).order_by("starts_on")
+        on_going_campaigns = Campaign.objects.filter(starts_on__lt=timezone.now(), ends_on__gt=timezone.now())
         return render(
             req,
             "cla_bdx/public/current.html",
@@ -64,19 +55,15 @@ class CampaignCalendarView(AbstractBdxView):
 
 class LastCampaignView(AbstractBdxView):
     def get(self, req):
-        campaigns = Campaign.objects.filter(
-            starts_on__lt=datetime.datetime(year=current_school_year(), month=9, day=1)
-        ).order_by("starts_on")
+        campaigns = Campaign.objects.filter(starts_on__lt=school_year_start()).order_by("starts_on")
 
         campaigns_year = {}
         for campaign in campaigns:
-            if campaigns_year.get(campaign.school_year, None) is None:
+            if campaigns_year.get(campaign.school_year) is None:
                 campaigns_year[campaign.school_year] = []
             campaigns_year[campaign.school_year].append(campaign)
 
-        campaigns_year_sorted = collections.OrderedDict(
-            sorted(campaigns_year.items(), reverse=True)
-        )
+        campaigns_year_sorted = collections.OrderedDict(sorted(campaigns_year.items(), reverse=True))
 
         return render(
             req,
@@ -92,85 +79,46 @@ class LastCampaignView(AbstractBdxView):
 
 @method_decorator(login_required, "dispatch")
 class CampaignVoteView(AbstractBdxView):
+    def dispatch(self, request, *args, **kwargs):
+        campaign = Campaign.objects.vote_ongoing(kwargs["type"])
+        if campaign is None or not campaign.should_display_vote():
+            raise Http404()
+        if not campaign.can_user_vote(request.user):
+            return self.render_page("cla_bdx/member/access_refused.html", campaign)
+        if campaign.did_user_vote(request.user):
+            return self.render_page("cla_bdx/member/already_vote.html", campaign)
+        self.campaign = campaign
+        return super().dispatch(request, *args, **kwargs)
+
     def get(self, req, type):
-        campaign = Campaign.objects.vote_ongoing(type)
-        if campaign is None:
-            raise Http404()
-
-        if not campaign.should_display_vote():
-            raise Http404()
-
-        if not campaign.can_user_vote(req.user):
-            return self.render_vote_access_refused(campaign)
-
-        if campaign.did_user_vote(req.user):
-            return self.render_already_vote(campaign)
-
-        form = BdxVoteForm(campaign=campaign)
-
-        return render(
-            req,
-            "cla_bdx/member/vote.html",
-            self.context({"campaign": campaign, "form": form}),
-        )
+        return self.render_page("cla_bdx/member/vote.html", self.campaign, form=BdxVoteForm(campaign=self.campaign))
 
     def post(self, req, type):
-        campaign = Campaign.objects.vote_ongoing(type)
-        if campaign is None:
-            raise Http404()
-
-        if not campaign.should_display_vote():
-            raise Http404()
-
-        if not campaign.can_user_vote(req.user):
-            return self.render_vote_access_refused(campaign)
-
-        if campaign.did_user_vote(req.user):
-            return self.render_already_vote(campaign)
-
+        campaign = self.campaign
         form = BdxVoteForm(req.POST, campaign=campaign)
+        if not form.is_valid():
+            return self.render_page("cla_bdx/member/vote.html", campaign, form=form)
 
-        if form.is_valid():
-            # Register user vote
-            campaign.vote.register_user(req.user)
+        # The form only accepts this campaign's lists (or 0 = blank)
+        list_pk = int(form.cleaned_data["vote"])
+        chosen = campaign.lists.get(pk=list_pk) if list_pk else None
+        try:
+            with transaction.atomic():
+                # Unique (vote, user): a concurrent second submission fails here and rolls back
+                VoteUser.objects.create(vote=campaign.vote, user=req.user)
+                if chosen:
+                    List.objects.filter(pk=chosen.pk).update(votes_binary=F("votes_binary") + 1)
+                receipt = Ballot.cast(campaign.vote, [chosen.name if chosen else Ballot.BLANK])
+        except IntegrityError:
+            return self.render_page("cla_bdx/member/already_vote.html", campaign)
 
-            list_index = int(form.cleaned_data["vote"])
-            if list_index > 0:
-                try:
-                    list = campaign.lists.get(pk=list_index)
-                except List.DoesNotExist:
-                    messages.error(
-                        req, "Votre vote n'a été validé, veuillez réessayer."
-                    )
-                    return redirect("cla_bdx:vote", type=campaign.type)
+        return self.render_page("cla_bdx/member/did_vote.html", campaign, receipts=[receipt])
 
-                list.votes_binary = list.votes_binary + 1
-                list.save()
-
-            return render(
-                req,
-                "cla_bdx/member/did_vote.html",
-                self.context({"campaign": campaign}),
-            )
-
-        return render(
-            req,
-            "cla_bdx/member/vote.html",
-            self.context({"campaign": campaign, "form": form}),
-        )
-
-    def render_vote_access_refused(self, campaign):
+    def render_page(self, template, campaign, **extra):
         return render(
             self.request,
-            "cla_bdx/member/access_refused.html",
-            self.context({"campaign": campaign}),
-        )
-
-    def render_already_vote(self, campaign):
-        return render(
-            self.request,
-            "cla_bdx/member/already_vote.html",
-            self.context({"campaign": campaign}),
+            template,
+            self.context({"campaign": campaign, "election": campaign.vote, **extra}),
         )
 
 

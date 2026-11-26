@@ -1,9 +1,13 @@
+from typing import TYPE_CHECKING
+
 from django.db import models
 from django.utils import timezone
 
+if TYPE_CHECKING:
+    from django.db.models.manager import RelatedManager
+
 
 class User(models.Model):
-
     class Meta:
         verbose_name = "Etudiant"
 
@@ -16,17 +20,17 @@ class User(models.Model):
 
 
 class ElectionManager(models.Manager):
-
     def ongoing(self):
         return self.filter(starts_on__lt=timezone.now(), ends_on__gt=timezone.now()).last()
 
 
 class Election(models.Model):
+    votes: RelatedManager[UserVote]
 
     objects = ElectionManager()
 
     class Meta:
-        ordering = '-starts_on',
+        ordering = ("-starts_on",)
         verbose_name = "Election"
 
     starts_on = models.DateTimeField(verbose_name="Début de l'élection")
@@ -42,9 +46,9 @@ class Election(models.Model):
         results = {}
         for vote in self.votes.all():
             for pole, item in vote.content.items():
-                if pole not in results.keys():
+                if pole not in results:
                     results[pole] = {}
-                if item not in results[pole].keys():
+                if item not in results[pole]:
                     results[pole][item] = 0
                 results[pole][item] += 1
         return results
@@ -53,7 +57,7 @@ class Election(models.Model):
         return self.votes.filter(user=user).count() > 0
 
     def __str__(self):
-        return f"Elections ENSCL {self.school_year}/{self.school_year+1}"
+        return f"Elections ENSCL {self.school_year}/{self.school_year + 1}"
 
 
 class UserVote(models.Model):
