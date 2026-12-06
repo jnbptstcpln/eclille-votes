@@ -246,13 +246,7 @@ class VoteUser(models.Model):
     voted_on = models.DateTimeField(auto_now=True, null=True)
 
 
-class CampaignRegulationManager(models.Manager):
-    pass
-
-
 class CampaignRegulation(models.Model):
-    objects = CampaignRegulationManager()
-
     class Meta:
         verbose_name = "Règlement des campagnes"
 

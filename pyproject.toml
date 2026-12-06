@@ -36,4 +36,4 @@ extend-exclude = ["*/migrations/*", "cla_public/static"]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["cla_auth", "cla_bdx", "cla_ca", "cla_customvotes", "cla_enscl", "cla_public", "cla_votes"]
+known-first-party = ["cla_auth", "cla_bdx", "cla_ca", "cla_customvotes", "cla_public", "cla_votes"]

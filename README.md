@@ -31,11 +31,6 @@ Avant de lancer le projet, il faut mettre en place la configuration dans ``cla_v
 SECRET_KEY=random_string
 ALLOWED_HOSTS=host1,host2,...
 
-; Email
-EMAIL_HOST=
-EMAIL_LOGIN=
-EMAIL_PASSWORD=
-
 ; DATABASE
 DATABASE_HOST=
 DATABASE_PORT=
@@ -78,7 +73,7 @@ uv run manage.py collectstatic
 
 La production tourne sous Coolify avec le `Dockerfile` (Python 3.13, Django 5.2 LTS, gunicorn, WhiteNoise) ;
 `entrypoint.sh` applique les migrations et collecte les statiques au démarrage.
-Les réglages sont lus dans les variables d'environnement (`cla_votes.settings.coolify` / `staging`).
+Les réglages sont lus dans les variables d'environnement (`cla_votes.settings.coolify`).
 
 ### Authentification (OpenID Connect)
 

@@ -29,7 +29,6 @@ urlpatterns = [
     path("", include("cla_ca.urls")),
     path("", include("cla_bdx.urls")),
     path("", include("cla_customvotes.urls")),
-    path("enscl/", include("cla_enscl.urls")),
 ]
 
 if settings.DEBUG:
