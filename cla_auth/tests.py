@@ -62,6 +62,11 @@ class OidcLoginTest(TestCase):
         self.assertEqual((user.pk, user.email), (existing.pk, "jean.dupont@centrale.centralelille.fr"))
         self.assertEqual(UserInfos.objects.get(user=user).promo, 2029)
         self.assertEqual(int(self.client.session["_auth_user_id"]), user.pk)
+        page = self.client.get("/")
+        self.assertContains(page, "Connecté en tant que")
+        self.assertContains(page, '<span class="session-name">Jean Dupont</span>')
+        college = UserInfos.objects.get(user=user).college.upper()
+        self.assertContains(page, f'<span class="session-college">{college}</span>')
 
     def test_forged_id_token_is_rejected(self, _):
         _, query = self.start_login()

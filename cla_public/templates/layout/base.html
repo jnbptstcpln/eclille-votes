@@ -48,23 +48,28 @@
                     </li>
                     {% if not request.user.is_authenticated %}
                         <li class="button">
-                            <a href="{% url "cla_auth:login" %}">
+                            <a href="{% url "cla_auth:login" %}" title="Connexion">
                                 <span class="icon"><i class="fas fa-sign-in"></i></span>
                                 <span class="label">Connexion</span>
                             </a>
                         </li>
                     {% else %}
+                        <li class="session">
+                            <span class="session-label">Connecté en tant que</span>
+                            <span class="session-name">{{ request.user.get_full_name|default:request.user.username }}</span>
+                            {% with college=request.user.infos.college %}{% if college %}<span class="session-college">{{ college|upper }}</span>{% endif %}{% endwith %}
+                        </li>
                         {% if request.user.is_staff %}
                             <li class="button">
-                                <a href="/admin/">
+                                <a href="/admin/" title="Administration">
                                     <span class="icon"><i class="fas fa-cogs"></i></span>
                                     <span class="label">Administration</span>
                                 </a>
                             </li>
                         {% endif %}
                         <li class="button">
-                            <a href="{% url "cla_auth:logout" %}">
-                                <span class="icon"><i class="fas fa-sign-out"></i></span>
+                            <a href="{% url "cla_auth:logout" %}" title="Déconnexion">
+                                <span class="icon"><i class="fas fa-power-off"></i></span>
                                 <span class="label">Déconnexion</span>
                             </a>
                         </li>
