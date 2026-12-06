@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
@@ -42,9 +44,7 @@ class SchulzeTest(SimpleTestCase):
 class CaVoteTest(TestCase):
     def setUp(self):
         now = timezone.now()
-        self.election = Election.objects.create(
-            starts_on=now - timezone.timedelta(hours=1), ends_on=now + timezone.timedelta(hours=1)
-        )
+        self.election = Election.objects.create(starts_on=now - timedelta(hours=1), ends_on=now + timedelta(hours=1))
         self.user = User.objects.create(username="alice")
         self.college = UserInfos.objects.create(user=self.user, promo=2030, cursus="G1").college
         self.a, self.b = [

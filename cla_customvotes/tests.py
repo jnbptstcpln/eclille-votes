@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.utils import timezone
@@ -14,8 +16,8 @@ class ProxyVoteTest(TestCase):
         self.election = Election.objects.create(
             name="AG",
             is_active=True,
-            starts_on=now - timezone.timedelta(hours=1),
-            ends_on=now + timezone.timedelta(hours=1),
+            starts_on=now - timedelta(hours=1),
+            ends_on=now + timedelta(hours=1),
         )
         self.alice = Candidate.objects.create(election=self.election, first_name="Alice", last_name="A")
         user = User.objects.create(username="holder")

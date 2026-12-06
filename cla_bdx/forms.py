@@ -1,3 +1,5 @@
+from typing import cast
+
 from django import forms
 
 
@@ -10,4 +12,4 @@ class BdxVoteForm(forms.Form):
         choices = [(0, "Aucune liste (vote blanc)")]
         for list in campaign.lists.all():
             choices.append((list.pk, f"La liste {list.name}"))
-        self.fields["vote"].choices = choices
+        cast(forms.ChoiceField, self.fields["vote"]).choices = choices

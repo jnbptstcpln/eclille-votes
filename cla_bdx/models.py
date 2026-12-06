@@ -1,6 +1,7 @@
 import math
 import os
 import uuid
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from django.contrib.auth.models import User
@@ -114,7 +115,7 @@ class Campaign(models.Model):
 
     @property
     def calendar_ends_on(self):
-        return self.ends_on + timezone.timedelta(days=1)
+        return self.ends_on + timedelta(days=1)
 
     def __str__(self):
         return f"{self.type.upper()} {self.school_year}/{self.school_year + 1}"

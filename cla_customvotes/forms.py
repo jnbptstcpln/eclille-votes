@@ -1,3 +1,5 @@
+from typing import cast
+
 from django import forms
 from django.core.exceptions import ValidationError
 
@@ -13,7 +15,7 @@ class CustomVoteForm(forms.Form):
         choices = [(0, "Aucun candidat (vote blanc)")]
         for candidate in candidates:
             choices.append((candidate.pk, f"{candidate.first_name} {candidate.last_name}"))
-        self.fields["vote1"].choices = choices
+        cast(forms.ChoiceField, self.fields["vote1"]).choices = choices
 
 
 class CustomVoteProxyForm(forms.Form):

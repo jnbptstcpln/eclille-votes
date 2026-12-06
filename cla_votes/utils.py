@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.conf import settings
 from django.shortcuts import resolve_url
 from django.utils import timezone
@@ -10,7 +12,7 @@ def current_school_year():
 
 
 def school_year_start():
-    return timezone.make_aware(timezone.datetime(current_school_year(), 9, 1))
+    return timezone.make_aware(datetime(current_school_year(), 9, 1))
 
 
 def admin_link(view_name, *args, **kwargs):
