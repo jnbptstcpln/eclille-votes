@@ -2,7 +2,7 @@ import hashlib
 import json
 from collections import Counter
 
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.generic import View
 
@@ -66,16 +66,22 @@ class BallotBoardView(AbstractPublicView):
             )
             voters = election.voter_count()
             data = {"election": str(election), "voters": voters, "receipts": receipts, "ballots": ballots}
-            data["sha256"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+            # The fingerprint is that of the downloaded file's exact bytes: `sha256sum` checks it
+            body = json.dumps(data, sort_keys=True, ensure_ascii=False, indent=1).encode()
+            sha256 = hashlib.sha256(body).hexdigest()
 
             if req.GET.get("format") == "json":
-                return JsonResponse(data, json_dumps_params={"ensure_ascii": False, "indent": 1})
+                response = HttpResponse(body, content_type="application/json; charset=utf-8")
+                response["Content-Disposition"] = f'attachment; filename="urne-{key}.json"'
+                return response
 
             tally = None
             if not election.ranked:
                 counts = Counter((b["group"], choice) for b in ballots for choice in b["choices"])
                 tally = sorted(counts.items(), key=lambda item: (item[0][0], -item[1]))
             context |= data | {
+                "sha256": sha256,
+                "filename": f"urne-{key}.json",
                 "tally": tally,
                 "grouped": any(b["group"] for b in ballots),
                 "consistent": data["voters"] == len(receipts) == len(ballots),

@@ -26,8 +26,17 @@
                 {% if not consistent %}
                     <li class="text-danger">Ces trois nombres devraient être égaux.</li>
                 {% endif %}
-                <li>Empreinte SHA-256 : <code style="word-break: break-all">{{ sha256 }}</code></li>
                 <li><a href="?format=json">Télécharger le contenu de l'urne (JSON)</a> pour recompter vous-même</li>
+                <li>
+                    Empreinte SHA-256 de ce fichier : <code style="word-break: break-all">{{ sha256 }}</code><br>
+                    <span class="small">
+                        Elle change si un seul caractère de l'urne change. Pour vérifier que votre fichier est identique,
+                        calculez son empreinte et comparez-la :
+                        <code>sha256sum {{ filename }}</code> (Linux),
+                        <code>shasum -a 256 {{ filename }}</code> (macOS),
+                        <code>certutil -hashfile {{ filename }} SHA256</code> (Windows).
+                    </span>
+                </li>
             </ul>
 
             <h4 class="mt-4">1. Vérifiez votre reçu</h4>
@@ -38,6 +47,7 @@
 
             {% if tally %}
                 <h4 class="mt-4">2. Recomptage des bulletins</h4>
+                <p class="small">Nombre de voix par choix, calculé à partir des bulletins ci-dessous.</p>
                 <table class="table table-sm">
                     <thead><tr>{% if grouped %}<th>Collège</th>{% endif %}<th>Choix</th><th>Voix</th></tr></thead>
                     <tbody>
@@ -49,16 +59,18 @@
             {% endif %}
 
             <h4 class="mt-4">{% if tally %}3{% else %}2{% endif %}. Bulletins</h4>
+            <p class="small">Tous les bulletins de l'urne, un par ligne, triés pour qu'on ne puisse pas retrouver l'ordre des votes.</p>
             <table class="table table-sm">
-                <thead><tr>{% if grouped %}<th>Collège</th>{% endif %}<th>{% if election.ranked %}Classement{% else %}Choix{% endif %}</th></tr></thead>
+                <thead><tr><th>N°</th>{% if grouped %}<th>Collège</th>{% endif %}<th>{% if election.ranked %}Classement{% else %}Choix{% endif %}</th></tr></thead>
                 <tbody>
                 {% for ballot in ballots %}
                     <tr>
+                        <td>{{ forloop.counter }}</td>
                         {% if grouped %}<td>{{ ballot.group|upper }}</td>{% endif %}
                         <td>{% if election.ranked %}{{ ballot.choices|join:" > "|default:"Blanc" }}{% else %}{{ ballot.choices|join:", " }}{% endif %}</td>
                     </tr>
                 {% empty %}
-                    <tr><td>Aucun bulletin enregistré pour ce scrutin.</td></tr>
+                    <tr><td colspan="3">Aucun bulletin enregistré pour ce scrutin.</td></tr>
                 {% endfor %}
                 </tbody>
             </table>
