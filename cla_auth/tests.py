@@ -90,5 +90,8 @@ class OidcLoginTest(TestCase):
         response = self.client.get("/auth/deconnexion")
         location = urlparse(response["Location"])
         self.assertEqual(f"{location.scheme}://{location.netloc}{location.path}", METADATA["end_session_endpoint"])
-        self.assertIn("id_token_hint", parse_qs(location.query))
+        # No id_token_hint: CLA asks for confirmation before ending its own session
+        self.assertEqual(
+            parse_qs(location.query), {"client_id": [cla.client_id], "post_logout_redirect_uri": ["http://testserver/"]}
+        )
         self.assertNotIn("_auth_user_id", self.client.session)

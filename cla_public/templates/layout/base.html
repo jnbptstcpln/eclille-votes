@@ -53,11 +53,19 @@
                                 <span class="label">Connexion</span>
                             </a>
                         </li>
-                    {% elif request.user.is_staff %}
+                    {% else %}
+                        {% if request.user.is_staff %}
+                            <li class="button">
+                                <a href="/admin/">
+                                    <span class="icon"><i class="fas fa-cogs"></i></span>
+                                    <span class="label">Administration</span>
+                                </a>
+                            </li>
+                        {% endif %}
                         <li class="button">
-                            <a href="/admin/">
-                                <span class="icon"><i class="fas fa-cogs"></i></span>
-                                <span class="label">Administration</span>
+                            <a href="{% url "cla_auth:logout" %}">
+                                <span class="icon"><i class="fas fa-sign-out"></i></span>
+                                <span class="label">Déconnexion</span>
                             </a>
                         </li>
                     {% endif %}

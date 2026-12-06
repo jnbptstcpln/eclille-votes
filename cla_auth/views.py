@@ -1,5 +1,7 @@
 """Login with CLA's OpenID Connect provider (authorization code flow + PKCE)."""
 
+from urllib.parse import urlencode
+
 import requests
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.django_client import OAuth
@@ -70,18 +72,17 @@ class CallbackAuthView(View):
         )
 
         login(req, user)
-        req.session["id_token"] = token.get("id_token")
         return redirect_next(req)
 
 
 class LogoutAuthView(View):
     def get(self, req):
-        id_token = req.session.get("id_token")
-        logout(req)
-        # Also end the CLA session, so the next person on a shared computer is not logged in as us
-        if id_token:
-            try:
-                return cla.logout_redirect(req, req.build_absolute_uri("/"), id_token)
-            except requests.RequestException, RuntimeError:  # Provider unreachable / no end_session_endpoint
-                pass
-        return redirect("cla_public:index")
+        logout(req)  # Flushes the whole local session
+        # Then CLA's logout, without id_token_hint: CLA asks the user to confirm before ending
+        # its own session too, so the next person on a shared computer is not logged in as us.
+        # client_id lets CLA check the return URL against the application's "Post logout redirect uris".
+        query = urlencode({"client_id": cla.client_id, "post_logout_redirect_uri": req.build_absolute_uri("/")})
+        try:
+            return redirect(f"{cla.load_server_metadata()['end_session_endpoint']}?{query}")
+        except requests.RequestException, KeyError:  # Provider unreachable / no end_session_endpoint
+            return redirect("cla_public:index")
