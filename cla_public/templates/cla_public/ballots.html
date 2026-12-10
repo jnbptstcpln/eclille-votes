@@ -1,0 +1,79 @@
+{% extends "layout/base.html" %}
+
+{% block page_title %}
+    {{ election }} : urne
+{% endblock %}
+
+{% block content %}
+    <div class="container p-2 mt-3">
+        <h2 class="mb-3">{{ election }} : contenu de l'urne</h2>
+
+        {% if not public %}
+            <div class="alert alert-info">
+                L'urne sera ouverte ici après la proclamation des résultats.
+                Gardez votre reçu de vote d'ici là.
+            </div>
+        {% else %}
+            <p>
+                Les reçus et les bulletins sont publiés séparément et rien ne les relie :
+                votre reçu prouve que votre bulletin est dans l'urne, mais personne, pas même vous,
+                ne peut s'en servir pour montrer pour qui vous avez voté.
+            </p>
+            <ul>
+                <li>Votants (émargements{% if election.proxies %}, procurations comprises{% endif %}) : <strong>{{ voters }}</strong></li>
+                <li>Reçus : <strong>{{ receipts|length }}</strong></li>
+                <li>Bulletins : <strong>{{ ballots|length }}</strong></li>
+                {% if not consistent %}
+                    <li class="text-danger">Ces trois nombres devraient être égaux.</li>
+                {% endif %}
+                <li><a href="?format=json">Télécharger le contenu de l'urne (JSON)</a> pour recompter vous-même</li>
+                <li>
+                    Empreinte SHA-256 de ce fichier : <code style="word-break: break-all">{{ sha256 }}</code><br>
+                    <span class="small">
+                        Elle change si un seul caractère de l'urne change. Pour vérifier que votre fichier est identique,
+                        calculez son empreinte et comparez-la :
+                        <code>sha256sum {{ filename }}</code> (Linux),
+                        <code>shasum -a 256 {{ filename }}</code> (macOS),
+                        <code>certutil -hashfile {{ filename }} SHA256</code> (Windows).
+                    </span>
+                </li>
+            </ul>
+
+            <h4 class="mt-4">1. Vérifiez votre reçu</h4>
+            <p class="small">Cherchez-le dans la page (Ctrl+F).</p>
+            <p>
+                {% for receipt in receipts %}<code class="mr-3">{{ receipt }}</code> {% empty %}Aucun reçu.{% endfor %}
+            </p>
+
+            {% if tally %}
+                <h4 class="mt-4">2. Recomptage des bulletins</h4>
+                <p class="small">Nombre de voix par choix, calculé à partir des bulletins ci-dessous.</p>
+                <table class="table table-sm">
+                    <thead><tr>{% if grouped %}<th>Collège</th>{% endif %}<th>Choix</th><th>Voix</th></tr></thead>
+                    <tbody>
+                    {% for key, count in tally %}
+                        <tr>{% if grouped %}<td>{{ key.0|upper }}</td>{% endif %}<td>{{ key.1 }}</td><td>{{ count }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            {% endif %}
+
+            <h4 class="mt-4">{% if tally %}3{% else %}2{% endif %}. Bulletins</h4>
+            <p class="small">Tous les bulletins de l'urne, un par ligne, triés pour qu'on ne puisse pas retrouver l'ordre des votes.</p>
+            <table class="table table-sm">
+                <thead><tr><th>N°</th>{% if grouped %}<th>Collège</th>{% endif %}<th>{% if election.ranked %}Classement{% else %}Choix{% endif %}</th></tr></thead>
+                <tbody>
+                {% for ballot in ballots %}
+                    <tr>
+                        <td>{{ forloop.counter }}</td>
+                        {% if grouped %}<td>{{ ballot.group|upper }}</td>{% endif %}
+                        <td>{% if election.ranked %}{{ ballot.choices|join:" > "|default:"Blanc" }}{% else %}{{ ballot.choices|join:", " }}{% endif %}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="3">Aucun bulletin enregistré pour ce scrutin.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+    </div>
+{% endblock %}

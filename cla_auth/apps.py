@@ -2,4 +2,4 @@ from django.apps import AppConfig
 
 
 class ClaAuthConfig(AppConfig):
-    name = 'cla_auth'
+    name = "cla_auth"

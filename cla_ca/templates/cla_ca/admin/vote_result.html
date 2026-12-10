@@ -10,32 +10,36 @@
     <p style="color: #a33; margin-bottom: 2rem">{{ college_result.error }}</p>
     {% else %}
     <p style="margin-bottom: 0.5rem">Bulletins: {{ college_result.ballots }}</p>
-    {% if college_result.result.winner %}
+    {% with winners=college_result.result.winners %}
     <p style="margin-bottom: 1rem">
-      <strong>Gagnant: {{ college_result.result.winner }}</strong>
+      {% if winners|length == 1 %}
+      <strong>Gagnant (Schulze) : {{ winners.0 }}</strong>
+      {% else %}
+      <strong style="color: #a33">Égalité entre : {{ winners|join:", " }}</strong>
+      {% endif %}
     </p>
-    {% endif %}
+    {% endwith %}
 
     <h5 style="margin-top: 1.5rem; margin-bottom: 0.5rem">
       Classement des candidats
     </h5>
     <p style="margin-bottom: 1rem; font-size: 0.9rem; color: #666">
-      (Nombre de duels gagnés contre les autres candidats)
+      (Méthode de Schulze : nombre d'adversaires battus par chemin le plus fort ; même rang = égalité)
     </p>
     <table style="width: 100%; margin-bottom: 2rem">
       <thead>
         <tr>
           <th style="text-align: left">Rang</th>
           <th style="text-align: left">Candidat</th>
-          <th style="text-align: center">Duels gagnés</th>
+          <th style="text-align: center">Adversaires battus</th>
         </tr>
       </thead>
       <tbody>
-        {% for candidate, wins in college_result.result.ranking %}
+        {% for rank, candidate, beaten in college_result.result.ranking %}
         <tr>
-          <td>{{ forloop.counter }}</td>
+          <td>{{ rank }}</td>
           <td>{{ candidate }}</td>
-          <td style="text-align: center">{{ wins }}</td>
+          <td style="text-align: center">{{ beaten }}</td>
         </tr>
         {% endfor %}
       </tbody>

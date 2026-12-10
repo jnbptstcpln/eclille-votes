@@ -12,6 +12,8 @@
                 <div class="col-sm-6 col-12 text-sm-right text-center mt-sm-0 mt-3">
                     {% if campaign.should_display_vote %}
                         <a href="{% url "cla_bdx:vote" campaign.type %}" class="btn btn-lg btn-outline-danger">Voter !</a>
+                    {% elif campaign.vote and campaign.vote.ballots_public %}
+                        <a href="{% url "cla_public:ballots" campaign.vote.ballot_key %}" class="btn btn-outline-primary">Vérifier les bulletins</a>
                     {% endif %}
                 </div>
             </div>

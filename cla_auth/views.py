@@ -1,98 +1,88 @@
-import requests
+"""Login with CLA's OpenID Connect provider (authorization code flow + PKCE)."""
 
-from django.views.generic import View
-from django.shortcuts import render, redirect, reverse
+from urllib.parse import urlencode
+
+import requests
+from authlib.integrations.base_client import OAuthError
+from authlib.integrations.django_client import OAuth
 from django.conf import settings
 from django.contrib.auth import login, logout
 from django.contrib.auth.models import User
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.generic import View
+from joserfc.errors import JoseError
 
 from .models import UserInfos
 
+oauth = OAuth()
+oauth.register(
+    name="cla",
+    server_metadata_url=f"{settings.CLA_ISSUER}/.well-known/openid-configuration",
+    client_id=settings.CLA_CLIENT_ID,
+    client_secret=settings.CLA_CLIENT_SECRET,
+    client_kwargs={"scope": "openid profile email cla", "code_challenge_method": "S256"},
+)
+cla = oauth.create_client("cla")
 
-class AbstractAuthView(View):
-    pass
+
+def redirect_next(req):
+    # Only follow `next` to this site, never to an attacker's (open redirect)
+    next_url = req.session.get("next")
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={req.get_host()}, require_https=req.is_secure()):
+        next_url = reverse("cla_public:index")
+    return redirect(next_url)
 
 
-class LoginAuthView(AbstractAuthView):
-    def store_next(self, req):
-        req.session["next"] = req.GET.get("next", reverse("cla_public:index"))
-
+class LoginAuthView(View):
     def get(self, req):
-        # Store where the user want to go
-        self.store_next(req)
-
+        req.session["next"] = req.GET.get("next")
         if req.user.is_authenticated:
-            return redirect(req.session.get("next", reverse("cla_public:index")))
-
-        # Redirect to CLA
-        cla_auth_url = "https://{}/authentification/{}".format(
-            settings.CLA_AUTH_HOST, settings.CLA_AUTH_IDENTIFIER
-        )
-
-        return redirect(cla_auth_url)
-
-
-class HandleAuthView(AbstractAuthView):
-    def get(self, req):
-        if req.user.is_authenticated:
-            return redirect(req.session.get("next", reverse("cla_public:index")))
-
-        # Retrieve ticket from URL
-        ticket = req.GET.get("ticket")
-
-        # Request CLA to validate and retrieve user’s infos
-        cla_auth_url = "https://{}/authentification/{}/{}".format(
-            settings.CLA_AUTH_HOST,
-            settings.CLA_AUTH_IDENTIFIER,
-            requests.utils.quote(ticket),
-        )
-        rep = requests.get(cla_auth_url)
-
+            return redirect_next(req)
         try:
-            auth = rep.json()
-        except Exception as e:
+            # Stores state, nonce and the PKCE code verifier in the session
+            return cla.authorize_redirect(req, req.build_absolute_uri(reverse("cla_auth:callback")))
+        except requests.RequestException:
             return render(req, "cla_auth/error.html")
 
-        if auth.get("success"):
-            payload = auth.get("payload")
-            username = payload.get("username")
 
-            try:
-                user = User.objects.get(username=username)
-
-                # Update user's infos
-                user.first_name = payload.get("firstName")
-                user.last_name = payload.get("lastName")
-                user.email_name = payload.get("emailSchool")
-                user.save()
-                user.infos.promo = payload.get("promo")
-                user.infos.cursus = payload.get("cursus")
-                user.infos.save()
-
-            except User.DoesNotExist:
-                # Create the user entity
-                user = User.objects.create(
-                    username=payload.get("username"),
-                    first_name=payload.get("firstName"),
-                    last_name=payload.get("lastName"),
-                    email=payload.get("emailSchool"),
-                    is_active=True,
-                    password="",
-                )
-                user.infos = UserInfos.objects.create(
-                    user=user,
-                    promo=payload.get("promo"),
-                    cursus=payload.get("cursus"),
-                )
-
-            # Perform Django login
-            login(req, user)
-
-            return redirect(req.session.get("next", reverse("cla_public:index")))
-
-        return render(req, "cla_auth/error.html")
-
-
-class LogoutAuthView(AbstractAuthView):
+class CallbackAuthView(View):
     def get(self, req):
-        logout(req)
+        try:
+            # Checks state, sends the code verifier, verifies the ID token (signature, issuer, audience, nonce)
+            token = cla.authorize_access_token(req)
+        except OAuthError, JoseError, requests.RequestException:
+            return render(req, "cla_auth/error.html")
+
+        claims = token.get("userinfo")  # Verified ID token claims
+        if not claims:
+            return render(req, "cla_auth/error.html")
+        # `sub` is the username of the old CLA SSO: existing accounts are found again
+        user, _ = User.objects.update_or_create(
+            username=claims["sub"],
+            defaults={
+                "first_name": claims.get("given_name", ""),
+                "last_name": claims.get("family_name", ""),
+                "email": claims.get("email", ""),
+            },
+        )
+        UserInfos.objects.update_or_create(
+            user=user, defaults={"promo": claims.get("promo") or 0, "cursus": claims.get("cursus") or ""}
+        )
+
+        login(req, user)
+        return redirect_next(req)
+
+
+class LogoutAuthView(View):
+    def get(self, req):
+        logout(req)  # Flushes the whole local session
+        # Then CLA's logout, without id_token_hint: CLA asks the user to confirm before ending
+        # its own session too, so the next person on a shared computer is not logged in as us.
+        # client_id lets CLA check the return URL against the application's "Post logout redirect uris".
+        query = urlencode({"client_id": cla.client_id, "post_logout_redirect_uri": req.build_absolute_uri("/")})
+        try:
+            return redirect(f"{cla.load_server_metadata()['end_session_endpoint']}?{query}")
+        except requests.RequestException, KeyError:  # Provider unreachable / no end_session_endpoint
+            return redirect("cla_public:index")

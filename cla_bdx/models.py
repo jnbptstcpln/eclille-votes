@@ -1,21 +1,27 @@
-import os
 import math
+import os
 import uuid
+from datetime import timedelta
+from typing import TYPE_CHECKING
 
-from django.db import models
-from django_resized import ResizedImageField
 from django.contrib.auth.models import User
-from django.utils.text import slugify
+from django.db import models
 from django.utils import timezone
+from django.utils.text import slugify
+from django_resized import ResizedImageField
 
-from cla_votes.const import CURSUS_CENTRALE, CURSUS_ITEEM, CURSUS_ENSCL
+from cla_auth.models import UserInfos
+from cla_votes.const import CURSUS_CENTRALE, CURSUS_ENSCL, CURSUS_ITEEM
+
+if TYPE_CHECKING:
+    from django.db.models.manager import RelatedManager
 
 
 class FilePath:
     @classmethod
     def _path(cls, instance, pathlist, filename):
         ext = filename.split(".")[-1]
-        filename = "%s-%s.%s" % (slugify(instance.name), uuid.uuid4(), ext)
+        filename = f"{slugify(instance.name)}-{uuid.uuid4()}.{ext}"
         pathlist.append(filename)
         return os.path.join(*pathlist)
 
@@ -31,7 +37,7 @@ class FilePath:
     def regulation(cls, instance, filename):
         pathlist = ["cla_bdx", "regulation"]
         ext = filename.split(".")[-1]
-        filename = "%s-%s.%s" % ("reglement", uuid.uuid4(), ext)
+        filename = "{}-{}.{}".format("reglement", uuid.uuid4(), ext)
         pathlist.append(filename)
         return os.path.join(*pathlist)
 
@@ -39,12 +45,8 @@ class FilePath:
 class CampaignManager(models.Manager):
     def ongoing(self, type=None):
         if type is not None:
-            return self.filter(
-                type=type, starts_on__lt=timezone.now(), ends_on__gt=timezone.now()
-            ).last()
-        return self.filter(
-            starts_on__lt=timezone.now(), ends_on__gt=timezone.now()
-        ).last()
+            return self.filter(type=type, starts_on__lt=timezone.now(), ends_on__gt=timezone.now()).last()
+        return self.filter(starts_on__lt=timezone.now(), ends_on__gt=timezone.now()).last()
 
     def vote_ongoing(self, type=None):
         if type is not None:
@@ -53,12 +55,14 @@ class CampaignManager(models.Manager):
                 vote__starts_on__lt=timezone.now(),
                 vote__ends_on__gt=timezone.now(),
             ).last()
-        return self.filter(
-            vote__starts_on__lt=timezone.now(), vote__ends_on__gt=timezone.now()
-        ).last()
+        return self.filter(vote__starts_on__lt=timezone.now(), vote__ends_on__gt=timezone.now()).last()
 
 
 class Campaign(models.Model):
+    # Reverse relations, declared for the type checker
+    vote: Vote
+    lists: RelatedManager[List]
+
     objects = CampaignManager()
 
     class Meta:
@@ -87,12 +91,12 @@ class Campaign(models.Model):
         return timezone.now() >= self.starts_on
 
     def should_display_vote(self):
-        if not self.vote:
+        if not hasattr(self, "vote"):
             return False
         return self.vote.starts_on <= timezone.now() < self.vote.ends_on
 
     def should_display_result(self):
-        if not self.vote:
+        if not hasattr(self, "vote"):
             return False
         return self.vote.display_result_on < timezone.now()
 
@@ -100,36 +104,10 @@ class Campaign(models.Model):
         return self.ends_on > timezone.now()
 
     def can_user_vote(self, user: User):
-        if self.type == Campaign.BDX.BDI:
-            if user.infos.is_from_iteem():
-                return True
-        if self.type == Campaign.BDX.BDE:
-            if user.infos.is_from_centrale():
-                return True
-        if self.type == Campaign.BDX.BDA:
-            checks = [
-                user.infos.is_from_centrale(),
-                user.infos.is_from_iteem(),
-                user.infos.is_from_enscl(),
-            ]
-            if any(checks):
-                return True
-        if self.type == Campaign.BDX.BDS:
-            checks = [
-                user.infos.is_from_centrale(),
-                user.infos.is_from_iteem(),
-                user.infos.is_from_enscl(),
-            ]
-            if any(checks):
-                return True
-        if self.type in {Campaign.BDX.BDA_ENSCL, Campaign.BDX.BDE_ENSCL}:
-            if user.infos.is_from_enscl():
-                return True
-
-        return False
+        return user.infos.school in ELIGIBLE_SCHOOLS[self.type]  # ty: ignore[missing-attribute]  (reverse one-to-one on Django's User)
 
     def did_user_vote(self, user: User):
-        return self.vote.votes.filter(user=user).count() > 0
+        return self.vote.votes.filter(user=user).exists()
 
     @property
     def calendar_starts_on(self):
@@ -137,10 +115,21 @@ class Campaign(models.Model):
 
     @property
     def calendar_ends_on(self):
-        return self.ends_on + timezone.timedelta(days=1)
+        return self.ends_on + timedelta(days=1)
 
     def __str__(self):
-        return f"{self.type.upper()} {self.school_year}/{self.school_year+1}"
+        return f"{self.type.upper()} {self.school_year}/{self.school_year + 1}"
+
+
+School = UserInfos.School
+ELIGIBLE_SCHOOLS: dict[str, set[str]] = {
+    Campaign.BDX.BDA: {School.CENTRALE, School.ITEEM, School.ENSCL},
+    Campaign.BDX.BDE: {School.CENTRALE},
+    Campaign.BDX.BDI: {School.ITEEM},
+    Campaign.BDX.BDS: {School.CENTRALE, School.ITEEM, School.ENSCL},
+    Campaign.BDX.BDA_ENSCL: {School.ENSCL},
+    Campaign.BDX.BDE_ENSCL: {School.ENSCL},
+}
 
 
 class List(models.Model):
@@ -148,9 +137,7 @@ class List(models.Model):
         verbose_name = "Liste"
         ordering = ("name",)
 
-    campaign = models.ForeignKey(
-        Campaign, related_name="lists", on_delete=models.CASCADE
-    )
+    campaign = models.ForeignKey(Campaign, related_name="lists", on_delete=models.CASCADE)
     name = models.CharField(max_length=100, verbose_name="Nom")
     logo = ResizedImageField(
         size=[500, 500],
@@ -160,40 +147,43 @@ class List(models.Model):
         null=True,
         blank=True,
     )
-    program = models.FileField(
-        upload_to=FilePath.program, null=True, blank=True, verbose_name="Programme"
-    )
-    penality = models.FloatField(
-        default=0, verbose_name="Pourcentage de voix de pénalité"
-    )
+    program = models.FileField(upload_to=FilePath.program, null=True, blank=True, verbose_name="Programme")
+    penality = models.FloatField(default=0, verbose_name="Pourcentage de voix de pénalité")
     votes_binary = models.IntegerField(default=0)
 
     @property
     def votes_binary_final(self):
-        return self.votes_binary - math.ceil(
-            self.campaign.vote.total_votes * self.penality * 0.01
-        )
+        return self.votes_binary - math.ceil(self.campaign.vote.total_votes * self.penality * 0.01)
 
     def vote_penality(self):
         return math.ceil(self.campaign.vote.total_votes * self.penality * 0.01)
 
     def __str__(self):
-        return f"{self.name} - {self.campaign.type.upper()} {self.campaign.school_year}/{self.campaign.school_year+1}"
+        return f"{self.name} - {self.campaign.type.upper()} {self.campaign.school_year}/{self.campaign.school_year + 1}"
 
 
 class Vote(models.Model):
+    votes: RelatedManager[VoteUser]
+
     class Meta:
         verbose_name = "Vote"
 
-    campaign = models.OneToOneField(
-        Campaign, related_name="vote", on_delete=models.CASCADE
-    )
+    campaign = models.OneToOneField(Campaign, related_name="vote", on_delete=models.CASCADE)
     starts_on = models.DateTimeField(verbose_name="Début")
     ends_on = models.DateTimeField(verbose_name="Fin")
     display_result_on = models.DateTimeField(verbose_name="Publication des résultats")
 
-    def register_user(self, user: User):
-        VoteUser.objects.create(vote=self, user=user)
+    ranked = False
+
+    @property
+    def ballot_key(self):
+        return f"bdx-{self.pk}"
+
+    def ballots_public(self):
+        return self.ends_on <= timezone.now() and self.display_result_on <= timezone.now()
+
+    def voter_count(self):
+        return self.votes.count()
 
     @property
     def blank_votes(self):
@@ -228,18 +218,14 @@ class Vote(models.Model):
         if self.campaign.type == Campaign.BDX.BDE:
             participation_stats = {c: 0 for c in CURSUS_CENTRALE}
         if self.campaign.type == Campaign.BDX.BDA:
-            participation_stats = {
-                c: 0 for c in CURSUS_CENTRALE + CURSUS_ITEEM + CURSUS_ENSCL
-            }
+            participation_stats = {c: 0 for c in CURSUS_CENTRALE + CURSUS_ITEEM + CURSUS_ENSCL}
         if self.campaign.type == Campaign.BDX.BDS:
-            participation_stats = {
-                c: 0 for c in CURSUS_CENTRALE + CURSUS_ITEEM + CURSUS_ENSCL
-            }
+            participation_stats = {c: 0 for c in CURSUS_CENTRALE + CURSUS_ITEEM + CURSUS_ENSCL}
         if self.campaign.type in {Campaign.BDX.BDA_ENSCL, Campaign.BDX.BDE_ENSCL}:
             participation_stats = {c: 0 for c in CURSUS_ENSCL}
 
         total = 0
-        for c in participation_stats.keys():
+        for c in participation_stats:
             count = self.votes.filter(user__infos__cursus=c).count()
             participation_stats[c] = count
             total += count
@@ -248,32 +234,25 @@ class Vote(models.Model):
         return participation_stats
 
     def __str__(self):
-        return f"{self.campaign.type.upper()} {self.campaign.school_year}/{self.campaign.school_year+1}"
+        return f"{self.campaign.type.upper()} {self.campaign.school_year}/{self.campaign.school_year + 1}"
 
 
 class VoteUser(models.Model):
     class Meta:
         verbose_name = "Vote Campagne BDX"
+        constraints = [models.UniqueConstraint(fields=["vote", "user"], name="bdx_one_vote_per_user")]
 
     vote = models.ForeignKey(Vote, related_name="votes", on_delete=models.CASCADE)
     user = models.ForeignKey(User, related_name="votes", on_delete=models.CASCADE)
     voted_on = models.DateTimeField(auto_now=True, null=True)
 
 
-class CampaignRegulationManager(models.Manager):
-    pass
-
-
 class CampaignRegulation(models.Model):
-    objects = CampaignRegulationManager()
-
     class Meta:
         verbose_name = "Règlement des campagnes"
 
     voted_on = models.DateField(verbose_name="Voté le")
-    file = models.FileField(
-        upload_to=FilePath.regulation, null=True, blank=True, verbose_name="Fichier PDF"
-    )
+    file = models.FileField(upload_to=FilePath.regulation, null=True, blank=True, verbose_name="Fichier PDF")
 
     @property
     def school_year(self):
@@ -282,4 +261,4 @@ class CampaignRegulation(models.Model):
         return self.voted_on.year
 
     def __str__(self):
-        return f"Réglement des campagnes {self.school_year}/{self.school_year+1}"
+        return f"Réglement des campagnes {self.school_year}/{self.school_year + 1}"

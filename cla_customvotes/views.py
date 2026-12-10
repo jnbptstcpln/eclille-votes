@@ -1,218 +1,103 @@
-from django.shortcuts import render, redirect, get_object_or_404
-from django.views.generic import View
-from django.http.response import Http404
-from django.utils.decorators import method_decorator
-from django.contrib.auth.decorators import login_required, permission_required
-from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.db import IntegrityError, transaction
+from django.db.models import F
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.generic import View
 
-from .models import *
-from .forms import *
+from cla_public.models import Ballot
 
-
-class AbstractCaView(View):
-
-    def context(self, context=dict()):
-        context['active_navigation'] = context.get('active_navigation', "ca")
-        return context
+from .forms import CustomVoteForm, CustomVoteProxyForm
+from .models import Candidate, Election, VoteProxy, VoteUser
 
 
-@method_decorator(login_required, 'dispatch')
-class ElectionVoteView(AbstractCaView):
+@method_decorator(login_required, "dispatch")
+class AbstractCustomVoteView(View):
+    def dispatch(self, request, *args, **kwargs):
+        self.election = get_object_or_404(Election, uuid=kwargs["vote_uuid"])
+        if not self.election.should_access_vote():
+            return self.render_page("cla_customvotes/member/vote_closed.html")
+        return super().dispatch(request, *args, **kwargs)
 
-    def get(self, req, vote_uuid):
-        election = get_object_or_404(Election, uuid=vote_uuid)
+    def render_page(self, template, **extra):
+        return render(self.request, template, {"active_navigation": "ca", "election": self.election, **extra})
 
-        if not election.should_access_vote():
-            return render(
-                req,
-                "cla_customvotes/member/vote_closed.html",
-                self.context({
-                    'election': election
-                })
-            )
-
-        if election.did_user_vote(req.user):
-            return self.render_already_vote(election)
-
-        form = CustomVoteForm(candidates=election.candidates.all())
-
-        return render(
-            req,
-            "cla_customvotes/member/vote.html",
-            self.context({
-                'election': election,
-                'form': form
-            })
+    def render_already_vote(self):
+        return self.render_page(
+            "cla_customvotes/member/already_vote.html",
+            proxy=self.election.proxies.filter(user=self.request.user, voted_on__isnull=True).first(),
         )
 
+
+class ElectionVoteView(AbstractCustomVoteView):
+    def get(self, req, vote_uuid):
+        if self.election.did_user_vote(req.user):
+            return self.render_already_vote()
+        form = CustomVoteForm(candidates=self.election.candidates.all())
+        return self.render_page("cla_customvotes/member/vote.html", form=form)
+
     def post(self, req, vote_uuid):
-        election = get_object_or_404(Election, uuid=vote_uuid)
-
-        if not election.should_access_vote():
-            return render(
-                req,
-                "cla_customvotes/member/vote_closed.html",
-                self.context({
-                    'election': election
-                })
-            )
-
+        election = self.election
         if election.did_user_vote(req.user):
-            return self.render_already_vote(election)
+            return self.render_already_vote()
 
         form = CustomVoteForm(req.POST, candidates=election.candidates.all())
+        if not form.is_valid():
+            return self.render_page("cla_customvotes/member/vote.html", form=form, scroll=True)
 
-        if form.is_valid():
+        # The form only accepts this election's candidates (or 0 = blank)
+        candidate_pk = int(form.cleaned_data["vote1"])
+        candidate = election.candidates.get(pk=candidate_pk) if candidate_pk else None
+        try:
+            with transaction.atomic():
+                VoteUser.objects.create(vote=election, college=req.user.infos.college or "", user=req.user)
+                if candidate:
+                    Candidate.objects.filter(pk=candidate.pk).update(votes=F("votes") + 1)
+                receipt = Ballot.cast(election, [str(candidate) if candidate else Ballot.BLANK])
+        except IntegrityError:
+            return self.render_already_vote()
 
-            candidate1_index = int(form.cleaned_data['vote1'])
-
-            # Register user vote
-            election.register_user(req.user)
-
-            if candidate1_index > 0:
-                try:
-                    candidate1 = election.candidates.get(pk=candidate1_index)
-                except Candidate.DoesNotExist:
-                    messages.error(req, "Votre vote n'a été validé, veuillez réessayer.")
-                    return redirect("cla_ca:vote")
-
-                candidate1.votes = candidate1.votes + 1
-                candidate1.save()
-
-            return render(
-                req,
-                "cla_customvotes/member/did_vote.html",
-                self.context({
-                    'election': election,
-                    'proxy': election.proxies.filter(user=req.user, voted_on__isnull=True).first()
-                })
-            )
-
-        return render(
-            req,
-            "cla_customvotes/member/vote.html",
-            self.context({
-                'election': election,
-                'form': form,
-                'scroll': True
-            })
-        )
-
-    def render_already_vote(self, election):
-        return render(
-            self.request,
-            "cla_customvotes/member/already_vote.html",
-            self.context({
-                'election': election,
-                'proxy': election.proxies.filter(user=self.request.user, voted_on__isnull=True).first()
-            })
+        return self.render_page(
+            "cla_customvotes/member/did_vote.html",
+            receipts=[receipt],
+            proxy=election.proxies.filter(user=req.user, voted_on__isnull=True).first(),
         )
 
 
-@method_decorator(login_required, 'dispatch')
-class ElectionVoteProxyView(AbstractCaView):
-
+class ElectionVoteProxyView(AbstractCustomVoteView):
     def get(self, req, vote_uuid):
-        election = get_object_or_404(Election, uuid=vote_uuid)
-
-        if not election.should_access_vote():
-            return render(
-                req,
-                "cla_customvotes/member/vote_closed.html",
-                self.context({
-                    'election': election
-                })
-            )
-
-        if not election.has_user_proxy(req.user):
-            return render(
-                req,
-                "cla_customvotes/member/vote_noproxy.html",
-                self.context({
-                    'election': election
-                })
-            )
-
-        if election.did_user_proxy_vote(req.user):
-            return self.render_already_vote(election)
-
-        form = CustomVoteProxyForm(proxy=election.get_user_proxy(req.user), candidates=election.candidates.all())
-
-        print(election.get_user_proxy(req.user))
-
-        return render(
-            req,
-            "cla_customvotes/member/vote_proxy.html",
-            self.context({
-                'election': election,
-                'form': form,
-                'proxy': election.get_user_proxy(req.user)
-            })
-        )
+        proxy = self.election.get_user_proxy(req.user)
+        if proxy is None:
+            return self.render_page("cla_customvotes/member/vote_noproxy.html")
+        if proxy.voted_on:
+            return self.render_already_vote()
+        form = CustomVoteProxyForm(proxy=proxy, candidates=self.election.candidates.all())
+        return self.render_page("cla_customvotes/member/vote_proxy.html", form=form, proxy=proxy)
 
     def post(self, req, vote_uuid):
-        election = get_object_or_404(Election, uuid=vote_uuid)
+        election = self.election
+        proxy = election.get_user_proxy(req.user)
+        if proxy is None:
+            return self.render_page("cla_customvotes/member/vote_noproxy.html")
+        if proxy.voted_on:
+            return self.render_already_vote()
 
-        if not election.should_access_vote():
-            return render(
-                req,
-                "cla_customvotes/member/vote_closed.html",
-                self.context({
-                    'election': election
-                })
-            )
+        candidates = list(election.candidates.all())
+        form = CustomVoteProxyForm(req.POST, proxy=proxy, candidates=candidates)
+        if not form.is_valid():
+            return self.render_page("cla_customvotes/member/vote_proxy.html", form=form, proxy=proxy, scroll=True)
 
-        if not election.has_user_proxy(req.user):
-            return render(
-                req,
-                "cla_customvotes/member/vote_noproxy.html",
-                self.context({
-                    'election': election
-                })
-            )
+        with transaction.atomic():
+            # Conditional update: only one concurrent submission can mark the proxy as used
+            if not VoteProxy.objects.filter(pk=proxy.pk, voted_on__isnull=True).update(voted_on=timezone.now()):
+                return self.render_already_vote()
+            # One ballot per represented person, indistinguishable from an ordinary ballot
+            receipts = []
+            for candidate in candidates:
+                count = form.get_vote_for(candidate)
+                Candidate.objects.filter(pk=candidate.pk).update(votes=F("votes") + count)
+                receipts += [Ballot.cast(election, [str(candidate)]) for _ in range(count)]
+            receipts += [Ballot.cast(election, [Ballot.BLANK]) for _ in range(form.cleaned_data["vote_blank"])]
 
-        if election.did_user_proxy_vote(req.user):
-            return self.render_already_vote(election)
-
-        form = CustomVoteProxyForm(req.POST, proxy=election.get_user_proxy(req.user), candidates=election.candidates.all())
-
-        if form.is_valid():
-            # First save the vote
-            proxy: VoteProxy = form.proxy
-            proxy.voted_on = timezone.now()
-            proxy.save()
-
-            # Then update candidates urns
-            for candidate in election.candidates.all():
-                candidate.votes += form.get_vote_for(candidate)
-                candidate.save()
-
-            return render(
-                req,
-                "cla_customvotes/member/did_vote.html",
-                self.context({
-                    'election': election
-                })
-            )
-
-        return render(
-            req,
-            "cla_customvotes/member/vote_proxy.html",
-            self.context({
-                'election': election,
-                'form': form,
-                'scroll': True,
-                'proxy': election.get_user_proxy(req.user)
-            })
-        )
-
-    def render_already_vote(self, election):
-        return render(
-            self.request,
-            "cla_customvotes/member/already_vote.html",
-            self.context({
-                'election': election,
-                'proxy': election.proxies.filter(user=self.request.user, voted_on__isnull=True).first()
-            })
-        )
+        return self.render_page("cla_customvotes/member/did_vote.html", receipts=receipts)

@@ -131,13 +131,38 @@ nav.topnav > div > ul > li {
     width: 150px;
 }
 nav.topnav > div > ul > li.button {
-    width: 30px;
+    width: auto; /* a fixed width narrower than the link made hover backgrounds overlap */
+    margin-left: 4px;
 }
 nav.topnav > div > ul > li.button .icon {
     display: block;
 }
 nav.topnav > div > ul > li.button .label {
     display: none;
+}
+
+/* Logged-in user, left of the account buttons, styled like the brand's small line */
+nav.topnav > div > ul > li.session {
+    width: auto;
+    margin-left: 1rem;
+    padding: 0 0.75rem;
+    border-left: 1px solid rgba(255, 255, 255, 0.5);
+    text-align: right;
+    line-height: 1.2;
+}
+nav.topnav > div > ul > li.session .session-label {
+    display: none;
+}
+nav.topnav > div > ul > li.session .session-name {
+    display: block;
+    font-size: 0.8em;
+    font-weight: 500;
+}
+nav.topnav > div > ul > li.session .session-college {
+    display: block;
+    font-size: 0.65em;
+    letter-spacing: 0.1rem;
+    color: #f1f1f1;
 }
 
 nav.topnav > div > ul > li > a {
@@ -184,7 +209,8 @@ nav.topnav > div > ul > li > a.active {
     }
     nav.topnav > div ul {
         --header-height: 70px;
-        display: block;
+        display: flex;
+        flex-direction: column;
         opacity: 0;
         pointer-events: none;
         position: fixed;
@@ -206,9 +232,42 @@ nav.topnav > div > ul > li > a.active {
     nav.topnav > div > ul > li.button {
         width: 100%;
         padding: 5px;
+        margin-left: 0;
     }
     nav.topnav > div > ul > li.button .icon {
     display: none;
+    }
+    /* In the mobile menu, at the top: "Connecté en tant que" then "Nom - G3" */
+    nav.topnav > div > ul > li.session {
+        order: -1;
+        margin: 0 0 0.5rem;
+        border-left: none;
+        border-bottom: 1px solid #daebff;
+        padding: 10px;
+        text-align: center;
+        color: var(--color-blue);
+    }
+    nav.topnav > div > ul > li.session .session-label,
+    nav.topnav > div > ul > li.session .session-name,
+    nav.topnav > div > ul > li.session .session-college {
+        display: inline;
+        font-size: 1em;
+        letter-spacing: normal;
+        color: inherit;
+    }
+    nav.topnav > div > ul > li.session .session-name {
+        font-weight: 600;
+    }
+    nav.topnav > div > ul > li.session .session-label {
+        display: block;
+        font-size: 0.85em;
+    }
+    nav.topnav > div > ul > li.session .session-name,
+    nav.topnav > div > ul > li.session .session-college {
+        white-space: nowrap;
+    }
+    nav.topnav > div > ul > li.session .session-college::before {
+        content: "- ";
     }
     nav.topnav > div > ul > li.button .label {
         display: block;

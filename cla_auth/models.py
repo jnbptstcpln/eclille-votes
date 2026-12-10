@@ -1,7 +1,8 @@
 import re
 
-from django.db import models
 from django.contrib.auth.models import User
+from django.db import models
+
 from cla_votes.utils import current_school_year
 
 
@@ -38,13 +39,13 @@ class UserInfos(models.Model):
     DEPRECATED_COLLEGES = ["ENSCL", "ie1/ie2", "ie3", "ie4", "ie5"]
 
     def is_from_centrale(self):
-        return re.match(r"^G\d.*", self.cursus)
+        return re.match(r"G\d", self.cursus or "")
 
     def is_from_iteem(self):
-        return re.match(r"^IE\d.*", self.cursus)
+        return re.match(r"IE\d", self.cursus or "")
 
     def is_from_enscl(self):
-        return re.match(r"^CH\d.*", self.cursus) or re.match(r"^CPI\d.*", self.cursus)
+        return re.match(r"(CH|CPI)\d", self.cursus or "")
 
     @property
     def school(self):

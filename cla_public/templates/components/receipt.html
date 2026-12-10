@@ -1,0 +1,15 @@
+{% if receipts %}
+    <div class="text-center mt-4">
+        <p class="mb-1">Votre reçu de vote{{ receipts|pluralize }} :</p>
+        {% for receipt in receipts %}
+            <p class="fs-30px mb-1"><code>{{ receipt }}</code></p>
+        {% endfor %}
+        <p class="small mb-0">
+            Notez-le ou faites une capture d'écran : il ne sera plus affiché.
+            Après les résultats, vérifiez sur la
+            <a href="{% url 'cla_public:ballots' election.ballot_key %}">page de l'urne</a>
+            que votre bulletin a été compté.
+            Ce reçu ne contient ni votre nom ni votre choix : il ne permet à personne de savoir pour qui vous avez voté.
+        </p>
+    </div>
+{% endif %}

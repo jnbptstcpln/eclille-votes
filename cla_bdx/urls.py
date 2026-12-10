@@ -1,5 +1,6 @@
 from django.urls import path, re_path
-from .views import *
+
+from .views import CampaignCalendarView, CampaignVoteBoxView, CampaignVoteView, CurrentCampaignView, LastCampaignView
 
 app_name = "cla_bdx"
 urlpatterns = [
