@@ -129,3 +129,5 @@ LOGIN_URL = "/auth/connexion"
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 SESSION_COOKIE_AGE = 600
 SESSION_SAVE_EVERY_REQUEST = True
+
+CSRF_FAILURE_VIEW = "cla_votes.error_views.csrf_failure"

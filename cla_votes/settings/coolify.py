@@ -23,3 +23,11 @@ STORAGES = {
 
 # Médias servis par Django seulement si SERVE_MEDIA=true (cf. urls.py)
 SERVE_MEDIA = config("SERVE_MEDIA", False, cast=bool)  # noqa: F405
+
+# Logs why a request was refused (CSRF, etc.): Django only shows it with DEBUG=True
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"django.security": {"handlers": ["console"], "level": "WARNING"}},
+}

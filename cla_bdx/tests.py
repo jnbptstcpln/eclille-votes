@@ -84,3 +84,13 @@ class BdxVoteTest(TestCase):
     def test_campaign_without_vote_does_not_crash(self):
         Vote.objects.all().delete()
         self.assertFalse(Campaign.objects.get().should_display_vote())
+
+    def test_stale_csrf_token_sends_back_to_the_form(self):
+        from django.test import Client
+
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        response = client.post("/election/bde", {"vote": self.liste.pk}, follow=True)
+        self.assertEqual(response.redirect_chain, [("/election/bde", 302)])
+        self.assertContains(response, "La page avait expiré")
+        self.assertFalse(VoteUser.objects.exists())
